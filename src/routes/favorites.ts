@@ -252,3 +252,87 @@ favoritesRouter.post(
     });
   }
 );
+
+/**
+ * POST /api/v1/favorites/toggle
+ * Toggles a song's favorite status.
+ */
+favoritesRouter.post(
+  "/toggle",
+  authMiddleware,
+  zValidator("json", favoriteSongSchema),
+  async (c) => {
+    const user = c.get("user")!;
+    const { songId } = c.req.valid("json");
+
+    const song = await prisma.song.findUnique({
+      where: { id: songId },
+    });
+
+    if (!song || song.isDisabled) {
+      return c.json(
+        { success: false, message: "آهنگ یافت نشد یا غیرفعال است." },
+        404
+      );
+    }
+
+    const playlist = await getOrCreateFavoritesPlaylist(user.id);
+
+    const existing = await prisma.playlistSong.findUnique({
+      where: {
+        playlistId_songId: {
+          playlistId: playlist.id,
+          songId,
+        },
+      },
+    });
+
+    if (existing) {
+      const songDuration = song.duration || 0;
+      await prisma.$transaction([
+        prisma.playlistSong.delete({
+          where: {
+            playlistId_songId: {
+              playlistId: playlist.id,
+              songId,
+            },
+          },
+        }),
+        prisma.playlist.update({
+          where: { id: playlist.id },
+          data: {
+            duration: Math.max(0, playlist.duration - songDuration),
+          },
+        }),
+      ]);
+
+      return c.json({
+        success: true,
+        isFavorite: false,
+        message: "آهنگ از لیست علاقه‌مندی‌ها حذف شد.",
+      });
+    } else {
+      await prisma.$transaction([
+        prisma.playlistSong.create({
+          data: {
+            playlistId: playlist.id,
+            songId,
+          },
+        }),
+        prisma.playlist.update({
+          where: { id: playlist.id },
+          data: {
+            duration: { increment: song.duration },
+            ...(playlist.coverArt ? {} : { coverArt: song.coverArt }),
+          },
+        }),
+      ]);
+
+      return c.json({
+        success: true,
+        isFavorite: true,
+        message: "آهنگ به علاقه‌مندی‌ها اضافه شد.",
+      });
+    }
+  }
+);

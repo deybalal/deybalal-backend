@@ -89,6 +89,8 @@ v1.get("/users/:id/badges", (c) => notificationsRouter.fetch(c.req.raw));
 
 // Mount v1 router to main application
 app.route("/api/v1", v1);
+// Direct alias for identify endpoint
+app.route("/identify", identifyRouter);
 
 // Start server
 serve(

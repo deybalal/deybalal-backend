@@ -335,6 +335,71 @@ playlistsRouter.delete(
   }
 );
 
+/**
+ * DELETE /api/v1/playlists/:id/songs/:songId
+ * Removes song from playlist via URL param.
+ */
+playlistsRouter.delete("/:id/songs/:songId", authMiddleware, async (c) => {
+  const playlistId = c.req.param("id");
+  const songId = c.req.param("songId");
+  const user = c.get("user")!;
+
+  const playlist = await prisma.playlist.findUnique({
+    where: { id: playlistId },
+  });
+
+  if (!playlist) {
+    return c.json({ success: false, message: "پلی‌لیست یافت نشد." }, 404);
+  }
+
+  if (playlist.userId !== user.id) {
+    return c.json(
+      { success: false, message: "شما مجاز به ویرایش این پلی‌لیست نیستید." },
+      403
+    );
+  }
+
+  const item = await prisma.playlistSong.findUnique({
+    where: {
+      playlistId_songId: {
+        playlistId,
+        songId,
+      },
+    },
+    include: { song: true },
+  });
+
+  if (!item) {
+    return c.json(
+      { success: false, message: "آهنگ در این پلی‌لیست وجود ندارد." },
+      404
+    );
+  }
+
+  const songDuration = item.song.duration || 0;
+  const newDuration = Math.max(0, playlist.duration - songDuration);
+
+  await prisma.$transaction([
+    prisma.playlistSong.delete({
+      where: {
+        playlistId_songId: {
+          playlistId,
+          songId,
+        },
+      },
+    }),
+    prisma.playlist.update({
+      where: { id: playlistId },
+      data: { duration: newDuration },
+    }),
+  ]);
+
+  return c.json({
+    success: true,
+    message: "آهنگ از پلی‌لیست حذف شد.",
+  });
+});
+
 const updatePlaylistSchema = z.object({
   name: z.string().optional(),
   description: z.string().optional().nullable(),
