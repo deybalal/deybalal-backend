@@ -93,7 +93,7 @@ app.route("/api/v1", v1);
 app.route("/identify", identifyRouter);
 
 // Start server
-serve(
+const server = serve(
   {
     fetch: app.fetch,
     port: env.PORT,
@@ -105,5 +105,15 @@ serve(
     console.log(`📡 API v1 Base URL: http://localhost:${info.port}/api/v1`);
   }
 );
+
+// Configure HTTP server timeouts to prevent socket drops on large audio uploads
+// or slow mobile connections from React Native Expo
+if (server) {
+  const nodeServer = server as any;
+  if (typeof nodeServer.timeout === "number") nodeServer.timeout = 300000;         // 5 minutes socket timeout
+  if (typeof nodeServer.requestTimeout === "number") nodeServer.requestTimeout = 300000;  // 5 minutes request timeout
+  if (typeof nodeServer.headersTimeout === "number") nodeServer.headersTimeout = 120000;  // 2 minutes headers timeout
+  if (typeof nodeServer.keepAliveTimeout === "number") nodeServer.keepAliveTimeout = 65000; // 65 seconds keep-alive
+}
 
 export default app;

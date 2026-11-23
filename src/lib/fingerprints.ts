@@ -42,7 +42,13 @@ export interface FingerprintResult {
   candidates: FingerprintCandidate[];
 }
 
+let cachedDb: Database.Database | null = null;
+
 export function getFingerprintsDb(customPath?: string): Database.Database {
+  if (cachedDb && !customPath) {
+    return cachedDb;
+  }
+
   const dbPath =
     customPath || process.env.FINGERPRINTS_DB_PATH || DEFAULT_DB_PATH;
 
@@ -54,10 +60,11 @@ export function getFingerprintsDb(customPath?: string): Database.Database {
 
   const db = new Database(dbPath);
 
-  // SQLite performance settings
+  // SQLite high-performance settings optimized for large audio databases
   db.pragma("journal_mode = WAL");
   db.pragma("synchronous = NORMAL");
-  db.pragma("cache_size = -64000");
+  db.pragma("mmap_size = 3000000000"); // 3GB memory-mapped I/O for instant page access
+  db.pragma("cache_size = -128000");  // 128MB cache size
   db.pragma("temp_store = MEMORY");
   db.pragma("wal_autocheckpoint = 1000");
 
@@ -96,14 +103,15 @@ export function getFingerprintsDb(customPath?: string): Database.Database {
       ON fingerprints(song_id);
   `);
 
+  if (!customPath) {
+    cachedDb = db;
+  }
+
   return db;
 }
 
 /**
  * Extract Dejavu fingerprints from an audio file.
- *
- * The Python script should be available at:
- * scripts/dejavu_fingerprint.py
  */
 export async function extractFingerprints(
   audioPath: string,
@@ -119,32 +127,71 @@ export async function extractFingerprints(
     process.env.PYTHON_PATH ||
     (process.platform === "win32" ? "python" : "python3");
 
-  const { stdout } = await execFileAsync(
-    pythonCmd,
-    [pythonScriptPath, audioPath, "--duration", String(duration)],
-    {
-      maxBuffer: 20 * 1024 * 1024,
-    }
+  const startTime = Date.now();
+  console.log(
+    `[FINGERPRINTS] Spawning python process: ${pythonCmd} scripts/dejavu_fingerprint.py (duration=${duration}s)`
   );
 
-  const fingerprints = JSON.parse(stdout);
+  let stdout = "";
+  let stderr = "";
+
+  try {
+    const res = await execFileAsync(
+      pythonCmd,
+      [pythonScriptPath, audioPath, "--duration", String(duration)],
+      {
+        maxBuffer: 20 * 1024 * 1024,
+        timeout: 25000, // 25-second watchdog to prevent hanging
+      }
+    );
+    stdout = res.stdout;
+    stderr = res.stderr;
+  } catch (err: any) {
+    console.error(
+      `[FINGERPRINTS] Error running Python fingerprint script: ${err.message}`
+    );
+    throw err;
+  }
+
+  if (stderr && stderr.trim().length > 0) {
+    console.log(stderr.trim());
+  }
+
+  const elapsed = Date.now() - startTime;
+
+  let fingerprints: [number, number][];
+  try {
+    fingerprints = JSON.parse(stdout);
+  } catch {
+    throw new Error("Invalid fingerprint response from Dejavu script");
+  }
 
   if (!Array.isArray(fingerprints)) {
-    throw new Error("Invalid fingerprint response from Dejavu");
+    throw new Error("Invalid fingerprint response format from Dejavu");
   }
+
+  console.log(
+    `[FINGERPRINTS] Python extraction completed in ${elapsed}ms: ${fingerprints.length} fingerprints extracted`
+  );
 
   return fingerprints;
 }
 
 /**
- * Identify a song from Dejavu fingerprints.
+ * Identify a song from Dejavu fingerprints using indexed fast-path matching.
  */
 export async function identifyAudio(
   audioPath: string
 ): Promise<FingerprintResult> {
+  const totalStartTime = Date.now();
+  console.log(`[IDENTIFY-ENGINE] Processing audio sample: ${audioPath}`);
+
   const sampleFingerprints = await extractFingerprints(audioPath, 15);
 
   if (!sampleFingerprints || sampleFingerprints.length < 5) {
+    console.log(
+      `[IDENTIFY-ENGINE] Too few fingerprints extracted (${sampleFingerprints?.length || 0}). Aborting search.`
+    );
     return {
       match: false,
       confidence: 0,
@@ -168,20 +215,81 @@ export async function identifyAudio(
   }
 
   const uniqueHashes = Array.from(sampleHashMap.keys());
+  console.log(
+    `[IDENTIFY-ENGINE] Unique hashes to evaluate: ${uniqueHashes.length}`
+  );
 
   const db = getFingerprintsDb();
 
+  // Step 1: Rapid frequency analysis of sample hashes
+  // Filter out ubiquitous ambient noise / common harmonic hashes (> 150 matches across songs)
+  const countStartTime = Date.now();
+  const hashCountsMap = new Map<number, number>();
+
+  const COUNT_BATCH_SIZE = 250;
+  for (let i = 0; i < uniqueHashes.length; i += COUNT_BATCH_SIZE) {
+    const chunk = uniqueHashes.slice(i, i + COUNT_BATCH_SIZE);
+    const placeholders = chunk.map(() => "?").join(",");
+    const countStmt = db.prepare(
+      `SELECT hash, count(*) as c FROM fingerprints WHERE hash IN (${placeholders}) GROUP BY hash`
+    );
+    const rows = countStmt.all(...chunk) as { hash: number; c: number }[];
+    for (const r of rows) {
+      hashCountsMap.set(r.hash, r.c);
+    }
+  }
+
+  const countElapsed = Date.now() - countStartTime;
+
+  // Filter out hashes that don't exist in DB (c === 0) or are ubiquitous noise (c > 150)
+  // Sort remaining hashes by specificity (rarest hashes first) to maximize early exit probability
+  const MAX_OCCURRENCES_PER_HASH = 150;
+  const informativeHashes: { hash: number; count: number }[] = [];
+
+  for (const hash of uniqueHashes) {
+    const count = hashCountsMap.get(hash) || 0;
+    if (count > 0 && count <= MAX_OCCURRENCES_PER_HASH) {
+      informativeHashes.push({ hash, count });
+    }
+  }
+
+  informativeHashes.sort((a, b) => a.count - b.count);
+
+  console.log(
+    `[IDENTIFY-ENGINE] Hash frequency analysis in ${countElapsed}ms: ${informativeHashes.length}/${uniqueHashes.length} informative hashes kept`
+  );
+
+  if (informativeHashes.length === 0) {
+    console.log(
+      `[IDENTIFY-ENGINE] No informative hashes matched database records. Total time: ${Date.now() - totalStartTime}ms`
+    );
+    return {
+      match: false,
+      confidence: 0,
+      song: null,
+      stats: null,
+      candidates: [],
+    };
+  }
+
   // song_id -> offset difference -> count
   const songDiffHistograms = new Map<number, Map<number, number>>();
-
   const songTotalMatches = new Map<number, number>();
 
-  const BATCH_SIZE = 500;
+  const searchStartTime = Date.now();
+  let maxAlignedPeaks = 0;
+  let bestSongId = -1;
+  let hashesEvaluated = 0;
+  let totalRowsExamined = 0;
 
-  for (let i = 0; i < uniqueHashes.length; i += BATCH_SIZE) {
-    const batch = uniqueHashes.slice(i, i + BATCH_SIZE);
+  const SEARCH_BATCH_SIZE = 25;
+  const MAX_HASHES_BUDGET = 120;
+  const EARLY_EXIT_PEAKS = 8;
 
-    const placeholders = batch.map(() => "?").join(",");
+  for (let i = 0; i < informativeHashes.length; i += SEARCH_BATCH_SIZE) {
+    const batch = informativeHashes.slice(i, i + SEARCH_BATCH_SIZE);
+    const batchHashes = batch.map((item) => item.hash);
+    const placeholders = batchHashes.map(() => "?").join(",");
 
     const stmt = db.prepare(`
       SELECT hash, song_id, offset
@@ -189,19 +297,20 @@ export async function identifyAudio(
       WHERE hash IN (${placeholders})
     `);
 
-    const rows = stmt.all(...batch) as {
+    const rows = stmt.all(...batchHashes) as {
       hash: number;
       song_id: number;
       offset: number;
     }[];
 
+    totalRowsExamined += rows.length;
+    hashesEvaluated += batch.length;
+
     for (const row of rows) {
       const sampleOffsets = sampleHashMap.get(row.hash);
-
       if (!sampleOffsets) continue;
 
       let histogram = songDiffHistograms.get(row.song_id);
-
       if (!histogram) {
         histogram = new Map<number, number>();
         songDiffHistograms.set(row.song_id, histogram);
@@ -214,11 +323,37 @@ export async function identifyAudio(
 
       for (const sampleOffset of sampleOffsets) {
         const diff = row.offset - sampleOffset;
+        const newCount = (histogram.get(diff) || 0) + 1;
+        histogram.set(diff, newCount);
 
-        histogram.set(diff, (histogram.get(diff) || 0) + 1);
+        if (newCount > maxAlignedPeaks) {
+          maxAlignedPeaks = newCount;
+          bestSongId = row.song_id;
+        }
       }
     }
+
+    // Early exit check: decisive match found with decisive aligned peaks
+    if (maxAlignedPeaks >= EARLY_EXIT_PEAKS && hashesEvaluated >= 20) {
+      console.log(
+        `[IDENTIFY-ENGINE] Early exit triggered: ${maxAlignedPeaks} aligned peaks found after ${hashesEvaluated} hashes!`
+      );
+      break;
+    }
+
+    // Hash budget cap: prevent unbounded scanning for non-matching or heavily noisy audio
+    if (hashesEvaluated >= MAX_HASHES_BUDGET) {
+      console.log(
+        `[IDENTIFY-ENGINE] Reached search hash budget limit (${MAX_HASHES_BUDGET})`
+      );
+      break;
+    }
   }
+
+  const searchElapsed = Date.now() - searchStartTime;
+  console.log(
+    `[IDENTIFY-ENGINE] B-tree matching completed in ${searchElapsed}ms (${hashesEvaluated} hashes, ${totalRowsExamined} rows examined, best song ID: ${bestSongId}, max aligned peaks: ${maxAlignedPeaks})`
+  );
 
   if (songDiffHistograms.size === 0) {
     return {
@@ -252,14 +387,13 @@ export async function identifyAudio(
       }
     }
 
+    // Only consider candidates with at least 2 aligned peaks
+    if (maxPeakCount < 2) continue;
+
     const totalMatches = songTotalMatches.get(songId) || maxPeakCount;
-
     const alignmentRatio = totalMatches > 0 ? maxPeakCount / totalMatches : 0;
-
     const peakScore = Math.min(maxPeakCount / 10, 1) * 50;
-
     const ratioScore = Math.min(alignmentRatio / 0.25, 1) * 50;
-
     const confidence = Math.min(100, Math.round(peakScore + ratioScore));
 
     candidates.push({
@@ -276,11 +410,16 @@ export async function identifyAudio(
     if (b.confidence !== a.confidence) {
       return b.confidence - a.confidence;
     }
-
     return b.peakCount - a.peakCount;
   });
 
-  // Get song metadata
+  console.log(
+    `[IDENTIFY-ENGINE] Viable candidate songs (>= 2 peaks): ${candidates.length}`
+  );
+
+  // Fetch song metadata only for the top 5 candidates to avoid excessive SQLite queries
+  const topCandidates = candidates.slice(0, 5);
+
   const songStmt = db.prepare(`
     SELECT
       song_key,
@@ -298,7 +437,7 @@ export async function identifyAudio(
 
   const finalCandidates: FingerprintCandidate[] = [];
 
-  for (const candidate of candidates) {
+  for (const candidate of topCandidates) {
     const songRow = songStmt.get(candidate.songId) as {
       song_key: string;
       slug?: string;
@@ -336,6 +475,9 @@ export async function identifyAudio(
   const best = finalCandidates[0];
 
   if (!best) {
+    console.log(
+      `[IDENTIFY-ENGINE] No candidates satisfied criteria. Total time: ${Date.now() - totalStartTime}ms`
+    );
     return {
       match: false,
       confidence: 0,
@@ -345,8 +487,13 @@ export async function identifyAudio(
     };
   }
 
-  // Same matching rule as your Next.js API.
+  // Same matching rule as Next.js API
   const isMatch = best.matchedPeaks >= 3 || best.confidence >= 20;
+  const totalElapsed = Date.now() - totalStartTime;
+
+  console.log(
+    `[IDENTIFY-ENGINE] Identification completed in ${totalElapsed}ms: match=${isMatch}, title="${isMatch ? best.song.title : 'None'}", confidence=${best.confidence}%, peaks=${best.matchedPeaks}`
+  );
 
   return {
     match: isMatch,

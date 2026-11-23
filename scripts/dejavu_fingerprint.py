@@ -19,6 +19,7 @@ import os
 import json
 import subprocess
 import hashlib
+import time
 import numpy as np
 
 SAMPLE_RATE = 44100
@@ -48,7 +49,7 @@ def read_audio_with_ffmpeg(file_path, duration_limit=None):
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Audio file not found: {file_path}")
 
-    command = ["ffmpeg", "-v", "error"]
+    command = ["ffmpeg", "-nostdin", "-y", "-v", "error"]
     
     if duration_limit and duration_limit > 0:
         command.extend(["-t", str(duration_limit)])
@@ -164,10 +165,28 @@ def fingerprint_file(file_path, duration_limit=None):
     """
     Full pipeline: read audio -> compute spectrogram -> extract peaks -> generate fingerprints.
     """
+    t0 = time.time()
     audio = read_audio_with_ffmpeg(file_path, duration_limit=duration_limit)
+    t_decode = time.time()
     spectrogram = compute_spectrogram(audio)
+    t_spec = time.time()
     peaks = extract_landmark_peaks(spectrogram)
+    t_peaks = time.time()
     fps = generate_fingerprints(peaks)
+    t_fps = time.time()
+
+    ms_decode = int((t_decode - t0) * 1000)
+    ms_spec = int((t_spec - t_decode) * 1000)
+    ms_peaks = int((t_peaks - t_spec) * 1000)
+    ms_fps = int((t_fps - t_peaks) * 1000)
+    ms_total = int((t_fps - t0) * 1000)
+
+    print(
+        f"[DEJAVU-PYTHON] decode={ms_decode}ms spec={ms_spec}ms peaks={ms_peaks}ms (peaks_count={len(peaks)}) fps={ms_fps}ms (fps_count={len(fps)}) total={ms_total}ms",
+        file=sys.stderr,
+        flush=True
+    )
+
     return fps
 
 def main():
