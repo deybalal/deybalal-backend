@@ -3,7 +3,7 @@ import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import { prisma } from "../lib/prisma.ts";
 import { authMiddleware, optionalAuthMiddleware } from "../middleware/auth.ts";
-import { formatPlaylist } from "../lib/formatters.ts";
+import { formatArtist, formatPlaylist } from "../lib/formatters.ts";
 import { getAssetUrl } from "../lib/cdn.ts";
 
 export const userRouter = new Hono();
@@ -152,6 +152,31 @@ userRouter.patch(
     });
   }
 );
+
+/**
+ * GET /api/v1/user/following
+ * Lists artists the authenticated user follows.
+ */
+userRouter.get("/following", authMiddleware, async (c) => {
+  const user = c.get("user")!;
+
+  const follows = await prisma.follow.findMany({
+    where: { userId: user.id },
+    include: {
+      artist: {
+        include: {
+          _count: { select: { followers: true, songs: true, albums: true } },
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+
+  return c.json({
+    success: true,
+    data: follows.map((f) => formatArtist(f.artist)).filter(Boolean),
+  });
+});
 
 /**
  * GET /api/v1/users/:userSlug

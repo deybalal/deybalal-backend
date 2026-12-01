@@ -48,6 +48,13 @@ commentsRouter.get("/", optionalAuthMiddleware, async (c) => {
     );
   }
 
+  const page = Math.max(1, parseInt(c.req.query("page") || "1", 10));
+  const limit = Math.min(
+    100,
+    Math.max(1, parseInt(c.req.query("limit") || "50", 10))
+  );
+  const skip = (page - 1) * limit;
+
   const baseFilter = {
     isDeleted: false,
     ...(songId ? { songId } : {}),
@@ -61,34 +68,47 @@ commentsRouter.get("/", optionalAuthMiddleware, async (c) => {
       }
     : { isActive: true };
 
-  const comments = await prisma.comment.findMany({
-    where: {
-      ...baseFilter,
-      ...visibilityCondition,
-    },
-    orderBy: { createdAt: "desc" },
-    include: {
-      user: true,
-      replies: {
-        where: {
-          isDeleted: false,
-          ...(user
-            ? {
-                OR: [{ isActive: true }, { userId: user.id }],
-              }
-            : { isActive: true }),
-        },
-        orderBy: { createdAt: "asc" },
-        include: {
-          user: true,
+  const where = {
+    ...baseFilter,
+    ...visibilityCondition,
+  };
+
+  const [total, comments] = await Promise.all([
+    prisma.comment.count({ where }),
+    prisma.comment.findMany({
+      where,
+      skip,
+      take: limit,
+      orderBy: { createdAt: "desc" },
+      include: {
+        user: true,
+        replies: {
+          where: {
+            isDeleted: false,
+            ...(user
+              ? {
+                  OR: [{ isActive: true }, { userId: user.id }],
+                }
+              : { isActive: true }),
+          },
+          orderBy: { createdAt: "asc" },
+          include: {
+            user: true,
+          },
         },
       },
-    },
-  });
+    }),
+  ]);
 
   return c.json({
     success: true,
     data: comments.map(formatComment),
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit),
+    },
   });
 });
 
@@ -170,3 +190,40 @@ commentsRouter.post(
     );
   }
 );
+
+/**
+ * DELETE /api/v1/comments/:id
+ * Soft-deletes a comment if the user is the author or an admin/moderator.
+ */
+commentsRouter.delete("/:id", authMiddleware, async (c) => {
+  const user = c.get("user")!;
+  const id = c.req.param("id");
+
+  const comment = await prisma.comment.findUnique({
+    where: { id },
+    select: { id: true, userId: true, isDeleted: true },
+  });
+
+  if (!comment || comment.isDeleted) {
+    return c.json({ success: false, message: "نظر یافت نشد." }, 404);
+  }
+
+  const isPrivileged =
+    user.role === "administrator" || user.role === "moderator";
+  if (comment.userId !== user.id && !isPrivileged) {
+    return c.json(
+      { success: false, message: "شما اجازه حذف این نظر را ندارید." },
+      403
+    );
+  }
+
+  await prisma.comment.update({
+    where: { id },
+    data: { isDeleted: true },
+  });
+
+  return c.json({
+    success: true,
+    message: "نظر با موفقیت حذف شد.",
+  });
+});

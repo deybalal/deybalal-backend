@@ -8,7 +8,8 @@ export const artistsRouter = new Hono();
 
 /**
  * GET /api/v1/artists
- * Returns all artists. If the authenticated user is an artist, returns their own artist record.
+ * Returns all artists with optional sorting. If the authenticated user is an artist
+ * and ?all=true / ?scope=all is not passed, returns their own artist record.
  */
 artistsRouter.get("/", optionalAuthMiddleware, async (c) => {
   const user = c.get("user");
@@ -17,10 +18,20 @@ artistsRouter.get("/", optionalAuthMiddleware, async (c) => {
     100,
     Math.max(1, parseInt(c.req.query("limit") || "50", 10))
   );
+  const includeAll =
+    c.req.query("all") === "true" || c.req.query("scope") === "all";
+  const sortBy = c.req.query("sortBy") || "name";
+  const sortOrderParam = c.req.query("sortOrder");
+  const sortOrder =
+    sortOrderParam === "desc" || sortOrderParam === "asc"
+      ? sortOrderParam
+      : sortBy === "name"
+        ? "asc"
+        : "desc";
   const skip = (page - 1) * limit;
 
   // If user is an artist and requests their own artist profile
-  if (user?.isUserAnArtist && user.artistId) {
+  if (!includeAll && user?.isUserAnArtist && user.artistId) {
     const artist = await prisma.artist.findUnique({
       where: { id: user.artistId },
       include: {
@@ -38,12 +49,19 @@ artistsRouter.get("/", optionalAuthMiddleware, async (c) => {
     }
   }
 
+  const orderBy =
+    sortBy === "followers"
+      ? { followers: { _count: sortOrder as "asc" | "desc" } }
+      : sortBy === "createdAt"
+        ? { createdAt: sortOrder as "asc" | "desc" }
+        : { name: sortOrder as "asc" | "desc" };
+
   const [total, artistsRaw] = await Promise.all([
     prisma.artist.count(),
     prisma.artist.findMany({
       skip,
       take: limit,
-      orderBy: { name: "asc" },
+      orderBy,
       include: {
         _count: { select: { followers: true, songs: true, albums: true } },
       },
@@ -92,7 +110,8 @@ async function findArtistByIdOrName(idOrName: string) {
  * GET /api/v1/artists/:id
  * Fetches artist profile, follower count, list of albums, and paginated songs.
  */
-artistsRouter.get("/:id", async (c) => {
+artistsRouter.get("/:id", optionalAuthMiddleware, async (c) => {
+  const user = c.get("user");
   const idOrName = c.req.param("id");
   const page = Math.max(1, parseInt(c.req.query("page") || "1", 10));
   const limit = Math.min(
@@ -113,7 +132,7 @@ artistsRouter.get("/:id", async (c) => {
     artists: { some: { id: artist.id } },
   };
 
-  const [totalSongs, songsRaw] = await Promise.all([
+  const [totalSongs, songsRaw, follow] = await Promise.all([
     prisma.song.count({ where: songWhere }),
     prisma.song.findMany({
       where: songWhere,
@@ -122,6 +141,17 @@ artistsRouter.get("/:id", async (c) => {
       orderBy: { createdAt: "desc" },
       include: defaultSongInclude,
     }),
+    user
+      ? prisma.follow.findUnique({
+          where: {
+            userId_artistId: {
+              userId: user.id,
+              artistId: artist.id,
+            },
+          },
+          select: { id: true },
+        })
+      : Promise.resolve(null),
   ]);
 
   return c.json({
@@ -130,6 +160,7 @@ artistsRouter.get("/:id", async (c) => {
       artist: formatArtist(artist),
       albums: artist.albums.map(formatAlbum),
       songs: songsRaw.map(formatSong),
+      isFollowing: Boolean(follow),
       pagination: {
         page,
         limit,

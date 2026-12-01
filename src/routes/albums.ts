@@ -35,7 +35,7 @@ async function findAlbumByIdOrName(idOrName: string) {
 
 /**
  * GET /api/v1/albums
- * Paginated list of active albums.
+ * Paginated list of active albums with sorting.
  */
 albumsRouter.get("/", async (c) => {
   const page = Math.max(1, parseInt(c.req.query("page") || "1", 10));
@@ -43,7 +43,12 @@ albumsRouter.get("/", async (c) => {
     100,
     Math.max(1, parseInt(c.req.query("limit") || "20", 10))
   );
+  const sortBy = c.req.query("sortBy") || "createdAt";
+  const sortOrder = c.req.query("sortOrder") === "asc" ? "asc" : "desc";
   const skip = (page - 1) * limit;
+
+  const allowedSortFields = ["createdAt", "name", "releaseDate"];
+  const orderField = allowedSortFields.includes(sortBy) ? sortBy : "createdAt";
 
   const where = { isActive: true };
 
@@ -53,7 +58,7 @@ albumsRouter.get("/", async (c) => {
       where,
       skip,
       take: limit,
-      orderBy: { createdAt: "desc" },
+      orderBy: { [orderField]: sortOrder },
       include: {
         ...defaultAlbumInclude,
         songs: {

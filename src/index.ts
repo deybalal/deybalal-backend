@@ -86,17 +86,29 @@ v1.route("/user", userRouter);
 v1.route("/notifications", notificationsRouter);
 v1.route("/identify", identifyRouter);
 
+// Helper to rewrite URL path before forwarding to a mounted sub-router
+function forwardToRouter(router: Hono, stripPrefix: string) {
+  return (c: any) => {
+    const url = new URL(c.req.raw.url);
+    if (url.pathname.startsWith(stripPrefix)) {
+      url.pathname = url.pathname.slice(stripPrefix.length) || "/";
+    }
+    const forwardedReq = new Request(url.toString(), c.req.raw);
+    return router.fetch(forwardedReq, c.env);
+  };
+}
+
 // Specific direct routes specified in prompt.md under /api/v1
 // Section 4.1: Short link resolver & crew
-v1.get("/s/:index", (c) => homeRouter.fetch(c.req.raw));
-v1.get("/crew/:name", (c) => homeRouter.fetch(c.req.raw));
+v1.get("/s/:index", forwardToRouter(homeRouter, "/api/v1"));
+v1.get("/crew/:name", forwardToRouter(homeRouter, "/api/v1"));
 
 // Section 4.13: /api/v1/users/:userSlug
-v1.get("/users/:userSlug", (c) => userRouter.fetch(c.req.raw));
+v1.get("/users/:userSlug", forwardToRouter(userRouter, "/api/v1/users"));
 
 // Section 4.14: Platform Badges
-v1.get("/badges", (c) => notificationsRouter.fetch(c.req.raw));
-v1.get("/users/:id/badges", (c) => notificationsRouter.fetch(c.req.raw));
+v1.get("/badges", forwardToRouter(notificationsRouter, "/api/v1"));
+v1.get("/users/:id/badges", forwardToRouter(notificationsRouter, "/api/v1"));
 
 // Mount v1 router to main application
 app.route("/api/v1", v1);

@@ -117,27 +117,68 @@ songsRouter.get("/featured", async (c) => {
 
 /**
  * GET /api/v1/songs/random
- * Returns a single random active song.
+ * Returns a single random active song, or an array of up to 50 random songs when ?limit > 1 is provided.
  */
 songsRouter.get("/random", async (c) => {
-  const count = await prisma.song.count({
-    where: { isActive: true, isDisabled: false },
-  });
+  const limitParam = c.req.query("limit");
+  const hasLimit = limitParam !== undefined;
+  const limit = Math.min(50, Math.max(1, parseInt(limitParam || "1", 10) || 1));
+
+  const where = { isActive: true, isDisabled: false };
+  const count = await prisma.song.count({ where });
 
   if (count === 0) {
     return c.json({ success: false, message: "هیچ آهنگی یافت نشد." }, 404);
   }
 
-  const randomSkip = Math.floor(Math.random() * count);
-  const song = await prisma.song.findFirst({
-    where: { isActive: true, isDisabled: false },
-    skip: randomSkip,
+  if (!hasLimit || limit === 1) {
+    const randomSkip = Math.floor(Math.random() * count);
+    const song = await prisma.song.findFirst({
+      where,
+      skip: randomSkip,
+      include: defaultSongInclude,
+    });
+
+    if (hasLimit && limit === 1) {
+      return c.json({
+        success: true,
+        data: song ? formatSong(song) : null,
+      });
+    }
+
+    return c.json({
+      success: true,
+      data: formatSong(song),
+    });
+  }
+
+  const allIds = await prisma.song.findMany({
+    where,
+    select: { id: true },
+  });
+
+  // Fisher-Yates partial shuffle to pick `limit` unique IDs
+  const takeCount = Math.min(limit, allIds.length);
+  for (let i = allIds.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [allIds[i], allIds[j]] = [allIds[j], allIds[i]];
+  }
+  const pickedIds = allIds.slice(0, takeCount).map((item) => item.id);
+
+  const songsRaw = await prisma.song.findMany({
+    where: { id: { in: pickedIds } },
     include: defaultSongInclude,
   });
 
+  // Preserve the shuffled order
+  const songMap = new Map(songsRaw.map((s) => [s.id, s]));
+  const orderedSongs = pickedIds
+    .map((id) => songMap.get(id))
+    .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
   return c.json({
     success: true,
-    data: formatSong(song),
+    data: orderedSongs.map(formatSong),
   });
 });
 
@@ -187,7 +228,7 @@ songsRouter.get("/random-synced", async (c) => {
 
 /**
  * GET /api/v1/songs
- * Paginated list of active songs.
+ * Paginated list of active songs with sorting.
  */
 songsRouter.get("/", async (c) => {
   const page = Math.max(1, parseInt(c.req.query("page") || "1", 10));
@@ -195,7 +236,12 @@ songsRouter.get("/", async (c) => {
     100,
     Math.max(1, parseInt(c.req.query("limit") || "50", 10))
   );
+  const sortBy = c.req.query("sortBy") || "createdAt";
+  const sortOrder = c.req.query("sortOrder") === "asc" ? "asc" : "desc";
   const skip = (page - 1) * limit;
+
+  const allowedSortFields = ["createdAt", "playCount", "title", "year"];
+  const orderField = allowedSortFields.includes(sortBy) ? sortBy : "createdAt";
 
   const where = { isActive: true, isDisabled: false };
 
@@ -205,7 +251,7 @@ songsRouter.get("/", async (c) => {
       where,
       skip,
       take: limit,
-      orderBy: { createdAt: "desc" },
+      orderBy: { [orderField]: sortOrder },
       include: defaultSongInclude,
     }),
   ]);

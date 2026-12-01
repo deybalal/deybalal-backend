@@ -43,7 +43,7 @@ genresRouter.get("/", async (c) => {
 
 /**
  * GET /api/v1/genres/:slug
- * Returns genre details, paginated active songs, and albums under this genre.
+ * Returns genre details, paginated active songs (with sorting), and albums under this genre.
  */
 genresRouter.get("/:slug", async (c) => {
   const slug = decodeURIComponent(c.req.param("slug"));
@@ -52,7 +52,12 @@ genresRouter.get("/:slug", async (c) => {
     100,
     Math.max(1, parseInt(c.req.query("limit") || "20", 10))
   );
+  const sortBy = c.req.query("sortBy") || "createdAt";
+  const sortOrder = c.req.query("sortOrder") === "asc" ? "asc" : "desc";
   const skip = (page - 1) * limit;
+
+  const allowedSortFields = ["createdAt", "playCount", "title"];
+  const orderField = allowedSortFields.includes(sortBy) ? sortBy : "createdAt";
 
   const genre = await prisma.genre.findFirst({
     where: {
@@ -95,7 +100,7 @@ genresRouter.get("/:slug", async (c) => {
       where: songWhere,
       skip,
       take: limit,
-      orderBy: { createdAt: "desc" },
+      orderBy: { [orderField]: sortOrder },
       include: defaultSongInclude,
     }),
   ]);
