@@ -10,4 +10,6 @@ export const env = {
   TELEGRAM_BOT_USERNAME: process.env.TELEGRAM_BOT_USERNAME || "deybalalirbot",
   TELEGRAM_BOT_SECRET: process.env.TELEGRAM_BOT_SECRET || "",
   RADIO_PASSWORD: process.env.RADIO_PASSWORD || "$%#Radio$@#DeyBal@l",
+  GITHUB_WEBHOOK_SECRET: process.env.GITHUB_WEBHOOK_SECRET || "",
+  PM2_APP_NAME: process.env.PM2_APP_NAME || "deyback",
 };

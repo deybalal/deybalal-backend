@@ -22,6 +22,7 @@ import { searchRouter } from "./routes/search.ts";
 import { userRouter } from "./routes/user.ts";
 import { notificationsRouter } from "./routes/notifications.ts";
 import { identifyRouter } from "./routes/identify.ts";
+import { deployRouter } from "./routes/deploy.ts";
 
 const app = new Hono();
 
@@ -101,6 +102,8 @@ v1.get("/users/:id/badges", (c) => notificationsRouter.fetch(c.req.raw));
 app.route("/api/v1", v1);
 // Direct alias for identify endpoint
 app.route("/identify", identifyRouter);
+// GitHub webhook auto-deploy endpoint
+app.route("/deploy", deployRouter);
 
 // Start server
 const server = serve(
