@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { env } from "./config/env.ts";
+import { runWithDownloadHost } from "./lib/cdn.ts";
 import { errorHandler, notFoundHandler } from "./middleware/error.ts";
 
 // Routes
@@ -31,11 +32,20 @@ app.use(
   cors({
     origin: "*",
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "x-telegram-bot-secret"],
+    allowHeaders: [
+      "Content-Type",
+      "Authorization",
+      "x-telegram-bot-secret",
+      "X-Download-Host",
+    ],
     exposeHeaders: ["Content-Length"],
     maxAge: 86400,
   })
 );
+app.use("*", async (c, next) => {
+  const customHost = c.req.header("x-download-host");
+  return runWithDownloadHost(customHost, () => next());
+});
 
 // Error Handling
 app.onError(errorHandler);

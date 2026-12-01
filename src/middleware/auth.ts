@@ -32,15 +32,7 @@ export const authMiddleware = createMiddleware(async (c, next) => {
     include: { user: true },
   });
 
-  if (!session || session.user.isBanned) {
-    // Fallback to default user if session expired or not found
-    const defaultUser = await prisma.user.findFirst({
-      where: { isBanned: false },
-    });
-    if (defaultUser) {
-      c.set("user", defaultUser);
-      return next();
-    }
+  if (!session || new Date() > session.expiresAt || session.user.isBanned) {
     return c.json(
       { success: false, message: "نشست نامعتبر یا منقضی شده است." },
       401

@@ -80,7 +80,14 @@ userRouter.get("/profile", authMiddleware, async (c) => {
 
 const updateProfileSchema = z.object({
   name: z.string().min(1).max(50).optional(),
-  bio: z.string().max(300).optional(),
+  userSlug: z
+    .string()
+    .regex(
+      /^[a-zA-Z0-9_-]{3,30}$/,
+      "نام کاربری باید بین ۳ تا ۳۰ کاراکتر و فقط شامل حروف انگلیسی، اعداد، _ و - باشد."
+    )
+    .optional(),
+  bio: z.string().max(300).optional().nullable(),
   isPrivate: z.boolean().optional(),
   downloadPreference: z.number().int().optional(),
   instagramHandle: z.string().optional().nullable(),
@@ -99,10 +106,31 @@ userRouter.patch(
     const user = c.get("user")!;
     const body = c.req.valid("json");
 
+    if (body.userSlug !== undefined && body.userSlug !== user.userSlug) {
+      const existing = await prisma.user.findFirst({
+        where: {
+          userSlug: body.userSlug,
+          NOT: { id: user.id },
+        },
+        select: { id: true },
+      });
+
+      if (existing) {
+        return c.json(
+          {
+            success: false,
+            message: "این نام کاربری قبلاً توسط کاربر دیگری انتخاب شده است.",
+          },
+          409
+        );
+      }
+    }
+
     const updated = await prisma.user.update({
       where: { id: user.id },
       data: {
         ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.userSlug !== undefined ? { userSlug: body.userSlug } : {}),
         ...(body.bio !== undefined ? { bio: body.bio } : {}),
         ...(body.isPrivate !== undefined ? { isPrivate: body.isPrivate } : {}),
         ...(body.downloadPreference !== undefined

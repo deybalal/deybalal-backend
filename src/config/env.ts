@@ -9,4 +9,5 @@ export const env = {
   DOWNLOAD_HOST: process.env.DOWNLOAD_HOST || "https://dl.deybalal.ir",
   TELEGRAM_BOT_USERNAME: process.env.TELEGRAM_BOT_USERNAME || "deybalalirbot",
   TELEGRAM_BOT_SECRET: process.env.TELEGRAM_BOT_SECRET || "",
+  RADIO_PASSWORD: process.env.RADIO_PASSWORD || "$%#Radio$@#DeyBal@l",
 };

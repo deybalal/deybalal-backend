@@ -8,7 +8,14 @@ import {
   formatAlbum,
   formatPlaylist,
 } from "../lib/formatters.ts";
-import { calculateRelevance, normalizeSearchQuery } from "../lib/search.ts";
+import {
+  parseSearchQuery,
+  buildSongSearchWhere,
+  buildAlbumSearchWhere,
+  buildArtistSearchWhere,
+  buildPlaylistSearchWhere,
+  calculateRelevance,
+} from "../lib/search.ts";
 import { defaultSongInclude } from "./home.ts";
 
 export const searchRouter = new Hono();
@@ -23,234 +30,222 @@ const searchSchema = z.object({
     .optional(),
 });
 
-async function executeSearch(
-  query: string,
-  scope?: { type: string; id: string }
-) {
-  const normQuery = normalizeSearchQuery(query);
+type ScopeInput = {
+  type: "artist" | "album" | "playlist" | "radioPlaylist";
+  id: string;
+};
 
-  // If scoped to a specific entity
-  if (scope) {
-    if (scope.type === "artist") {
-      const songs = await prisma.song.findMany({
-        where: {
-          isActive: true,
-          isDisabled: false,
-          artists: { some: { id: scope.id } },
-          OR: [
-            { title: { contains: normQuery, mode: "insensitive" } },
-            { titleEn: { contains: normQuery, mode: "insensitive" } },
-            { lyrics: { contains: normQuery, mode: "insensitive" } },
-          ],
-        },
-        take: 30,
-        include: defaultSongInclude,
-      });
+async function executeSearch(query: string, scope?: ScopeInput) {
+  const parsed = parseSearchQuery(query);
 
-      return {
-        query,
-        topResult: songs[0]
-          ? { type: "song", data: formatSong(songs[0]) }
-          : null,
-        songs: songs.map(formatSong),
-        artists: [],
-        albums: [],
-        playlists: [],
-      };
-    }
-
-    if (scope.type === "album") {
-      const songs = await prisma.song.findMany({
-        where: {
-          isActive: true,
-          isDisabled: false,
-          albumId: scope.id,
-          OR: [
-            { title: { contains: normQuery, mode: "insensitive" } },
-            { titleEn: { contains: normQuery, mode: "insensitive" } },
-          ],
-        },
-        take: 30,
-        include: defaultSongInclude,
-      });
-
-      return {
-        query,
-        topResult: songs[0]
-          ? { type: "song", data: formatSong(songs[0]) }
-          : null,
-        songs: songs.map(formatSong),
-        artists: [],
-        albums: [],
-        playlists: [],
-      };
-    }
-
-    if (scope.type === "playlist") {
-      const items = await prisma.playlistSong.findMany({
-        where: {
-          playlistId: scope.id,
-          song: {
-            isActive: true,
-            isDisabled: false,
-            OR: [
-              { title: { contains: normQuery, mode: "insensitive" } },
-              { titleEn: { contains: normQuery, mode: "insensitive" } },
-              { artist: { contains: normQuery, mode: "insensitive" } },
-            ],
-          },
-        },
-        take: 30,
-        include: {
-          song: {
-            include: defaultSongInclude,
-          },
-        },
-      });
-
-      const songs = items.map((i) => formatSong(i.song));
-
-      return {
-        query,
-        topResult: songs[0] ? { type: "song", data: songs[0] } : null,
-        songs,
-        artists: [],
-        albums: [],
-        playlists: [],
-      };
-    }
+  if (!parsed.raw || parsed.coreTokens.length === 0) {
+    return {
+      query,
+      topResult: null,
+      songs: [],
+      artists: [],
+      albums: [],
+      playlists: [],
+      radioPlaylist: [],
+    };
   }
 
-  // Global search across songs, artists, albums, playlists
-  const [songsRaw, artistsRaw, albumsRaw, playlistsRaw] = await Promise.all([
-    prisma.song.findMany({
-      where: {
-        isActive: true,
-        isDisabled: false,
-        OR: [
-          { title: { contains: normQuery, mode: "insensitive" } },
-          { titleEn: { contains: normQuery, mode: "insensitive" } },
-          { artist: { contains: normQuery, mode: "insensitive" } },
-          { artistEn: { contains: normQuery, mode: "insensitive" } },
-          { lyrics: { contains: normQuery, mode: "insensitive" } },
-        ],
-      },
-      take: 25,
-      include: defaultSongInclude,
-    }),
+  const isScoped = !!scope;
 
-    prisma.artist.findMany({
-      where: {
-        OR: [
-          { name: { contains: normQuery, mode: "insensitive" } },
-          { nameEn: { contains: normQuery, mode: "insensitive" } },
-        ],
-      },
-      take: 10,
-      include: {
-        _count: { select: { followers: true, songs: true, albums: true } },
-      },
-    }),
+  // 1. Build queries
+  const { highPrecisionWhere, broadRecallWhere } = buildSongSearchWhere(
+    parsed,
+    scope
+  );
 
-    prisma.album.findMany({
-      where: {
-        isActive: true,
-        OR: [
-          { name: { contains: normQuery, mode: "insensitive" } },
-          { artistName: { contains: normQuery, mode: "insensitive" } },
-          { artistNameEn: { contains: normQuery, mode: "insensitive" } },
-        ],
-      },
-      take: 10,
-      include: {
-        artist: true,
-        genres: true,
-        _count: { select: { songs: true } },
-      },
-    }),
+  // Run parallel DB queries
+  const [
+    highPrecisionSongs,
+    candidateAlbums,
+    candidatePlaylists,
+    candidateArtists,
+    candidateRadioTracks,
+  ] = await Promise.all([
+    // 1. Songs (High Precision)
+    scope?.type === "radioPlaylist"
+      ? Promise.resolve([])
+      : prisma.song.findMany({
+          where: highPrecisionWhere,
+          orderBy: [{ playCount: "desc" }],
+          take: 35,
+          include: defaultSongInclude,
+        }),
 
-    prisma.playlist.findMany({
-      where: {
-        isPrivate: false,
-        OR: [
-          { name: { contains: normQuery, mode: "insensitive" } },
-          { description: { contains: normQuery, mode: "insensitive" } },
-        ],
-      },
-      take: 10,
-      include: {
-        user: true,
-        _count: { select: { songs: true } },
-      },
-    }),
+    // 2. Albums
+    isScoped && scope.type !== "artist"
+      ? Promise.resolve([])
+      : prisma.album.findMany({
+          where: buildAlbumSearchWhere(parsed, scope),
+          take: 20,
+          include: {
+            artist: true,
+            genres: true,
+            _count: { select: { songs: true } },
+          },
+        }),
+
+    // 3. Playlists
+    isScoped
+      ? Promise.resolve([])
+      : prisma.playlist.findMany({
+          where: buildPlaylistSearchWhere(parsed),
+          take: 15,
+          include: {
+            user: true,
+            _count: { select: { songs: true } },
+          },
+        }),
+
+    // 4. Artists
+    isScoped && scope.type !== "artist"
+      ? Promise.resolve([])
+      : prisma.artist.findMany({
+          where: buildArtistSearchWhere(parsed),
+          take: 20,
+          include: {
+            _count: { select: { followers: true, songs: true, albums: true } },
+          },
+        }),
+
+    // 5. RadioPlaylists
+    scope?.type === "radioPlaylist"
+      ? prisma.radioTrack.findMany({
+          where: {
+            playlistId: scope.id,
+          },
+          take: 30,
+          include: {
+            song: {
+              include: defaultSongInclude,
+            },
+          },
+        })
+      : Promise.resolve([]),
   ]);
 
-  // Rank songs by relevance
-  const rankedSongs = songsRaw
-    .map((song) => {
-      const titleRel = Math.max(
-        calculateRelevance(song.title, query),
-        calculateRelevance(song.titleEn, query)
-      );
-      const artistRel = Math.max(
-        calculateRelevance(song.artist, query),
-        calculateRelevance(song.artistEn, query)
-      );
-      const score = Math.max(titleRel * 1.2, artistRel);
-      return { song, score };
-    })
-    .sort((a, b) => b.score - a.score)
-    .map((item) => formatSong(item.song));
+  // If songs from high precision are few and multi-word query, supplement with broad recall
+  let allCandidateSongs = highPrecisionSongs;
+  if (
+    scope?.type !== "radioPlaylist" &&
+    highPrecisionSongs.length < 15 &&
+    parsed.coreTokens.length > 1
+  ) {
+    const existingIds = new Set(highPrecisionSongs.map((s) => s.id));
+    const broadSongs = await prisma.song.findMany({
+      where: {
+        AND: [broadRecallWhere, { id: { notIn: Array.from(existingIds) } }],
+      },
+      orderBy: [{ playCount: "desc" }],
+      take: 35 - highPrecisionSongs.length,
+      include: defaultSongInclude,
+    });
+    allCandidateSongs = [...highPrecisionSongs, ...broadSongs];
+  }
 
-  // Rank artists
-  const rankedArtists = artistsRaw
-    .map((artist) => {
-      const score = Math.max(
-        calculateRelevance(artist.name, query),
-        calculateRelevance(artist.nameEn, query)
-      );
-      return { artist, score };
-    })
-    .sort((a, b) => b.score - a.score)
-    .map((item) => formatArtist(item.artist));
+  // If scoped to radioPlaylist, extract and rank its songs
+  if (scope?.type === "radioPlaylist") {
+    const radioSongs = candidateRadioTracks
+      .map((rt) => rt.song)
+      .filter((s) => s && s.isActive && !s.isDisabled)
+      .map((s) => ({
+        item: s,
+        type: "song" as const,
+        ...calculateRelevance(parsed, { ...s, type: "song" }),
+      }))
+      .filter((s) => s.score > 20)
+      .sort((a, b) => b.score - a.score);
 
-  // Rank albums
-  const rankedAlbums = albumsRaw
-    .map((album) => {
-      const score = calculateRelevance(album.name, query);
-      return { album, score };
-    })
-    .sort((a, b) => b.score - a.score)
-    .map((item) => formatAlbum(item.album));
+    const formattedRadioSongs = radioSongs
+      .slice(0, 20)
+      .map((s) => formatSong(s.item));
 
-  const formattedPlaylists = playlistsRaw.map(formatPlaylist);
+    return {
+      query,
+      topResult: formattedRadioSongs[0]
+        ? { type: "song", data: formattedRadioSongs[0] }
+        : null,
+      songs: formattedRadioSongs,
+      artists: [],
+      albums: [],
+      playlists: [],
+      radioPlaylist: formattedRadioSongs,
+    };
+  }
 
-  // Determine top result
+  // Rank Songs
+  const scoredSongs = allCandidateSongs
+    .map((s) => ({
+      item: s,
+      type: "song" as const,
+      ...calculateRelevance(parsed, { ...s, type: "song" }),
+    }))
+    .filter((s) => s.score > 20)
+    .sort((a, b) => b.score - a.score);
+
+  // Rank Artists
+  const scoredArtists = candidateArtists
+    .map((a) => ({
+      item: a,
+      type: "artist" as const,
+      ...calculateRelevance(parsed, { ...a, type: "artist" }),
+    }))
+    .filter((a) => a.score > 20)
+    .sort((a, b) => b.score - a.score);
+
+  // Rank Albums
+  const scoredAlbums = candidateAlbums
+    .map((al) => ({
+      item: al,
+      type: "album" as const,
+      ...calculateRelevance(parsed, { ...al, type: "album" }),
+    }))
+    .filter((al) => al.score > 20)
+    .sort((a, b) => b.score - a.score);
+
+  // Rank Playlists
+  const scoredPlaylists = candidatePlaylists
+    .map((p) => ({
+      item: p,
+      type: "playlist" as const,
+      ...calculateRelevance(parsed, { ...p, type: "playlist" }),
+    }))
+    .filter((p) => p.score > 15)
+    .sort((a, b) => b.score - a.score);
+
+  // Determine Top Result across all categories
+  const allRanked = [
+    ...scoredSongs,
+    ...scoredArtists,
+    ...scoredAlbums,
+    ...scoredPlaylists,
+  ].sort((a, b) => b.score - a.score);
+
   let topResult: { type: string; data: any } | null = null;
-  const topArtistScore = artistsRaw[0]
-    ? calculateRelevance(artistsRaw[0].name, query)
-    : 0;
-  const topSongScore = songsRaw[0]
-    ? calculateRelevance(songsRaw[0].title, query)
-    : 0;
-
-  if (topArtistScore >= 85 && rankedArtists.length > 0) {
-    topResult = { type: "artist", data: rankedArtists[0] };
-  } else if (rankedSongs.length > 0) {
-    topResult = { type: "song", data: rankedSongs[0] };
-  } else if (rankedArtists.length > 0) {
-    topResult = { type: "artist", data: rankedArtists[0] };
-  } else if (rankedAlbums.length > 0) {
-    topResult = { type: "album", data: rankedAlbums[0] };
+  if (allRanked.length > 0) {
+    const best = allRanked[0];
+    if (best.type === "song") {
+      topResult = { type: "song", data: formatSong(best.item) };
+    } else if (best.type === "artist") {
+      topResult = { type: "artist", data: formatArtist(best.item) };
+    } else if (best.type === "album") {
+      topResult = { type: "album", data: formatAlbum(best.item) };
+    } else if (best.type === "playlist") {
+      topResult = { type: "playlist", data: formatPlaylist(best.item) };
+    }
   }
 
   return {
     query,
     topResult,
-    songs: rankedSongs,
-    artists: rankedArtists,
-    albums: rankedAlbums,
-    playlists: formattedPlaylists,
+    songs: scoredSongs.slice(0, 20).map((s) => formatSong(s.item)),
+    artists: scoredArtists.slice(0, 20).map((a) => formatArtist(a.item)),
+    albums: scoredAlbums.slice(0, 20).map((al) => formatAlbum(al.item)),
+    playlists: scoredPlaylists.slice(0, 20).map((p) => formatPlaylist(p.item)),
   };
 }
 
@@ -280,7 +275,7 @@ searchRouter.get("/", async (c) => {
     );
   }
 
-  const scopeType = c.req.query("scopeType") as any;
+  const scopeType = c.req.query("scopeType") as ScopeInput["type"] | undefined;
   const scopeId = c.req.query("scopeId");
   const scope =
     scopeType && scopeId ? { type: scopeType, id: scopeId } : undefined;
