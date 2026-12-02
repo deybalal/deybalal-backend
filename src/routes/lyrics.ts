@@ -17,74 +17,83 @@ const suggestSchema = z.object({
 });
 
 /**
- * POST /api/v1/lyrics/suggest
+ * POST /api/v1/lyrics and POST /api/v1/lyrics/suggest
  * Submits lyrics or synced LRC text for a song.
  */
+const handleSuggestLyrics = async (c: any) => {
+  const user = c.get("user")!;
+  const body = c.req.valid("json") as z.infer<typeof suggestSchema>;
+
+  if (!body.lyrics && !body.syncedLyrics) {
+    return c.json(
+      {
+        success: false,
+        message: "ارسال متن یا لیریکس همگام‌سازی شده الزامی است.",
+      },
+      400
+    );
+  }
+
+  const song = await prisma.song.findUnique({
+    where: { id: body.songId },
+    select: { id: true, title: true, artist: true },
+  });
+
+  if (!song) {
+    return c.json({ success: false, message: "آهنگ یافت نشد." }, 404);
+  }
+
+  const suggestion = await prisma.lyricsSuggestion.create({
+    data: {
+      songId: song.id,
+      userId: user.id,
+      lyrics: body.lyrics || null,
+      syncedLyrics: body.syncedLyrics || null,
+      type: body.type || (body.syncedLyrics ? "SYNCED" : "LYRICS"),
+      lyricsSource: body.lyricsSource || null,
+      lyricsSourceUrl: body.lyricsSourceUrl || null,
+      status: "PENDING",
+    },
+  });
+
+  // Create notification for user
+  await prisma.notification
+    .create({
+      data: {
+        userId: user.id,
+        type: "LYRICS_SUGGESTION",
+        title: "ثبت متن آهنگ",
+        message: `پیشنهاد متن شما برای آهنگ "${song.title}" با موفقیت ثبت شد و پس از بررسی اعمال خواهد شد.`,
+        link: `/song/${song.id}`,
+      },
+    })
+    .catch(() => null);
+
+  return c.json(
+    {
+      success: true,
+      message: "متن آهنگ با موفقیت ارسال شد و در انتظار تایید است.",
+      data: {
+        id: suggestion.id,
+        status: suggestion.status,
+      },
+    },
+    201
+  );
+};
+
 lyricsRouter.post(
   "/",
   authMiddleware,
   zValidator("json", suggestSchema),
-  async (c) => {
-    const user = c.get("user")!;
-    const body = c.req.valid("json");
+  handleSuggestLyrics
+);
 
-    if (!body.lyrics && !body.syncedLyrics) {
-      return c.json(
-        {
-          success: false,
-          message: "ارسال متن یا لیریکس همگام‌سازی شده الزامی است.",
-        },
-        400
-      );
-    }
-
-    const song = await prisma.song.findUnique({
-      where: { id: body.songId },
-      select: { id: true, title: true, artist: true },
-    });
-
-    if (!song) {
-      return c.json({ success: false, message: "آهنگ یافت نشد." }, 404);
-    }
-
-    const suggestion = await prisma.lyricsSuggestion.create({
-      data: {
-        songId: song.id,
-        userId: user.id,
-        lyrics: body.lyrics || null,
-        syncedLyrics: body.syncedLyrics || null,
-        type: body.type || (body.syncedLyrics ? "SYNCED" : "LYRICS"),
-        lyricsSource: body.lyricsSource || null,
-        lyricsSourceUrl: body.lyricsSourceUrl || null,
-        status: "PENDING",
-      },
-    });
-
-    // Create notification for user
-    await prisma.notification
-      .create({
-        data: {
-          userId: user.id,
-          type: "LYRICS_SUGGESTION",
-          title: "ثبت متن آهنگ",
-          message: `پیشنهاد متن شما برای آهنگ "${song.title}" با موفقیت ثبت شد و پس از بررسی اعمال خواهد شد.`,
-          link: `/song/${song.id}`,
-        },
-      })
-      .catch(() => null);
-
-    return c.json(
-      {
-        success: true,
-        message: "متن آهنگ با موفقیت ارسال شد و در انتظار تایید است.",
-        data: {
-          id: suggestion.id,
-          status: suggestion.status,
-        },
-      },
-      201
-    );
-  }
+lyricsRouter.post(
+  "/suggest",
+  authMiddleware,
+  zValidator("json", suggestSchema),
+  handleSuggestLyrics
 );
 
 /**

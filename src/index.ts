@@ -23,6 +23,7 @@ import { userRouter } from "./routes/user.ts";
 import { notificationsRouter } from "./routes/notifications.ts";
 import { identifyRouter } from "./routes/identify.ts";
 import { deployRouter } from "./routes/deploy.ts";
+import { reportsRouter } from "./routes/reports.ts";
 
 const app = new Hono();
 
@@ -85,6 +86,7 @@ v1.route("/search", searchRouter);
 v1.route("/user", userRouter);
 v1.route("/notifications", notificationsRouter);
 v1.route("/identify", identifyRouter);
+v1.route("/reports", reportsRouter);
 
 // Helper to rewrite URL path before forwarding to a mounted sub-router
 function forwardToRouter(router: Hono, stripPrefix: string) {
