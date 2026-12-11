@@ -62,6 +62,18 @@ const createPlaylistSchema = z.object({
   isPrivate: z.boolean().optional().default(true),
 });
 
+const RESERVED_PLAYLIST_NAMES = new Set([
+  "favorites",
+  "علاقه‌مندی‌ها",
+  "علاقمندی‌ها",
+  "محبوب‌ترین‌ها",
+  "محبوب‌ها",
+  "downloads",
+  "downloaded",
+  "دانلودها",
+  "لیست دانلود",
+]);
+
 /**
  * POST /api/v1/playlists
  * Creates a new playlist.
@@ -73,6 +85,16 @@ playlistsRouter.post(
   async (c) => {
     const user = c.get("user")!;
     const { name, description, isPrivate } = c.req.valid("json");
+
+    if (RESERVED_PLAYLIST_NAMES.has(name.trim().toLowerCase())) {
+      return c.json(
+        {
+          success: false,
+          message: "این پلی‌لیست سیستمی به صورت خودکار وجود دارد.",
+        },
+        409
+      );
+    }
 
     const playlist = await prisma.playlist.create({
       data: {
@@ -472,6 +494,13 @@ playlistsRouter.delete("/:id", authMiddleware, async (c) => {
   if (playlist.userId !== user.id) {
     return c.json(
       { success: false, message: "شما مجاز به حذف این پلی‌لیست نیستید." },
+      403
+    );
+  }
+
+  if (playlist.isFavorite || playlist.isDownload) {
+    return c.json(
+      { success: false, message: "این پلی‌لیست سیستمی قابل حذف نیست." },
       403
     );
   }

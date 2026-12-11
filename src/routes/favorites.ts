@@ -9,18 +9,20 @@ import { defaultSongInclude } from "./home.ts";
 export const favoritesRouter = new Hono();
 
 /**
- * Helper to get or create the user's favorites playlist
+ * Helper to get or create the user's single favorites playlist.
+ * Deduplicates any accidental multiple isFavorite playlists for the user.
  */
-async function getOrCreateFavoritesPlaylist(userId: string) {
-  let playlist = await prisma.playlist.findFirst({
+export async function getOrCreateFavoritesPlaylist(userId: string) {
+  const favoritesPlaylists = await prisma.playlist.findMany({
     where: {
       userId,
       isFavorite: true,
     },
+    orderBy: { createdAt: "asc" },
   });
 
-  if (!playlist) {
-    playlist = await prisma.playlist.create({
+  if (favoritesPlaylists.length === 0) {
+    return await prisma.playlist.create({
       data: {
         name: "علاقه‌مندی‌ها",
         description: "آهنگ‌های برگزیده و مورد علاقه شما",
@@ -32,7 +34,31 @@ async function getOrCreateFavoritesPlaylist(userId: string) {
     });
   }
 
-  return playlist;
+  const [canonical, ...duplicates] = favoritesPlaylists;
+
+  if (duplicates.length > 0) {
+    const duplicateIds = duplicates.map((d) => d.id);
+    const duplicateSongs = await prisma.playlistSong.findMany({
+      where: { playlistId: { in: duplicateIds } },
+      select: { songId: true },
+    });
+
+    if (duplicateSongs.length > 0) {
+      await prisma.playlistSong.createMany({
+        data: duplicateSongs.map((s) => ({
+          playlistId: canonical.id,
+          songId: s.songId,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    await prisma.playlist.deleteMany({
+      where: { id: { in: duplicateIds } },
+    });
+  }
+
+  return canonical;
 }
 
 const favoriteSongSchema = z.object({

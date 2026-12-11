@@ -4,6 +4,8 @@ import { prisma } from "../lib/prisma.ts";
 import { env } from "../config/env.ts";
 import { authMiddleware } from "../middleware/auth.ts";
 import { getAssetUrl } from "../lib/cdn.ts";
+import { getOrCreateFavoritesPlaylist } from "./favorites.ts";
+import { getOrCreateDownloadPlaylist } from "./songs.ts";
 
 export const authRouter = new Hono();
 
@@ -131,6 +133,12 @@ authRouter.get("/telegram/status", async (c) => {
       await prisma.verification
         .delete({ where: { id: verification.id } })
         .catch(() => {});
+
+      // Ensure the user's single Favorites and Download playlists exist on login
+      await Promise.all([
+        getOrCreateFavoritesPlaylist(session.user.id),
+        getOrCreateDownloadPlaylist(session.user.id),
+      ]);
 
       return c.json({
         success: true,

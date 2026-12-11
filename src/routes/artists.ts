@@ -107,18 +107,43 @@ async function findArtistByIdOrName(idOrName: string) {
 }
 
 /**
+ * Helper to build deterministic Prisma orderBy for artist songs.
+ */
+function getArtistSongOrderBy(sortByParam?: string, sortOrderParam?: string) {
+  const allowedSortFields = ["createdAt", "playCount", "downloads", "title", "year"];
+  const orderField =
+    sortByParam && allowedSortFields.includes(sortByParam)
+      ? sortByParam
+      : "createdAt";
+  const order: "asc" | "desc" =
+    sortOrderParam === "asc"
+      ? "asc"
+      : sortOrderParam === "desc"
+        ? "desc"
+        : orderField === "title"
+          ? "asc"
+          : "desc";
+
+  return [{ [orderField]: order }, { id: "asc" as const }];
+}
+
+/**
  * GET /api/v1/artists/:id
  * Fetches artist profile, follower count, list of albums, and paginated songs.
  */
 artistsRouter.get("/:id", optionalAuthMiddleware, async (c) => {
   const user = c.get("user");
   const idOrName = c.req.param("id");
-  const page = Math.max(1, parseInt(c.req.query("page") || "1", 10));
+  const page = Math.max(1, parseInt(c.req.query("page") || "1", 10) || 1);
   const limit = Math.min(
     100,
-    Math.max(1, parseInt(c.req.query("limit") || "20", 10))
+    Math.max(1, parseInt(c.req.query("limit") || "20", 10) || 20)
   );
   const skip = (page - 1) * limit;
+  const orderBy = getArtistSongOrderBy(
+    c.req.query("sortBy"),
+    c.req.query("sortOrder")
+  );
 
   const artist = await findArtistByIdOrName(idOrName);
 
@@ -138,7 +163,7 @@ artistsRouter.get("/:id", optionalAuthMiddleware, async (c) => {
       where: songWhere,
       skip,
       take: limit,
-      orderBy: { createdAt: "desc" },
+      orderBy,
       include: defaultSongInclude,
     }),
     user
@@ -173,7 +198,8 @@ artistsRouter.get("/:id", optionalAuthMiddleware, async (c) => {
 
 /**
  * GET /api/v1/artists/:id/songs
- * Returns ALL active songs for an artist (unpaginated) for instant queue playback.
+ * Returns active songs for an artist. Supports optional ?page=&limit= pagination;
+ * when omitted, returns all active songs (for instant queue/radio playback).
  */
 artistsRouter.get("/:id/songs", async (c) => {
   const idOrName = c.req.param("id");
@@ -183,13 +209,54 @@ artistsRouter.get("/:id/songs", async (c) => {
     return c.json({ success: false, message: "هنرمند یافت نشد." }, 404);
   }
 
+  const songWhere = {
+    isActive: true,
+    isDisabled: false,
+    artists: { some: { id: artist.id } },
+  };
+
+  const pageParam = c.req.query("page");
+  const limitParam = c.req.query("limit");
+  const orderBy = getArtistSongOrderBy(
+    c.req.query("sortBy"),
+    c.req.query("sortOrder")
+  );
+
+  if (pageParam !== undefined || limitParam !== undefined) {
+    const page = Math.max(1, parseInt(pageParam || "1", 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, parseInt(limitParam || "20", 10) || 20)
+    );
+    const skip = (page - 1) * limit;
+
+    const [total, songs] = await Promise.all([
+      prisma.song.count({ where: songWhere }),
+      prisma.song.findMany({
+        where: songWhere,
+        skip,
+        take: limit,
+        orderBy,
+        include: defaultSongInclude,
+      }),
+    ]);
+
+    return c.json({
+      success: true,
+      data: songs.map(formatSong),
+      total,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    });
+  }
+
   const songs = await prisma.song.findMany({
-    where: {
-      isActive: true,
-      isDisabled: false,
-      artists: { some: { id: artist.id } },
-    },
-    orderBy: { createdAt: "desc" },
+    where: songWhere,
+    orderBy,
     include: defaultSongInclude,
   });
 

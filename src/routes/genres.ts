@@ -56,7 +56,7 @@ genresRouter.get("/:slug", async (c) => {
   const sortOrder = c.req.query("sortOrder") === "asc" ? "asc" : "desc";
   const skip = (page - 1) * limit;
 
-  const allowedSortFields = ["createdAt", "playCount", "title"];
+  const allowedSortFields = ["createdAt", "playCount", "downloads", "title"];
   const orderField = allowedSortFields.includes(sortBy) ? sortBy : "createdAt";
 
   const genre = await prisma.genre.findFirst({

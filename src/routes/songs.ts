@@ -3,6 +3,7 @@ import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import { prisma } from "../lib/prisma.ts";
 import { formatSong } from "../lib/formatters.ts";
+import { unpackAndVerifyHash } from "../lib/hash.ts";
 import {
   authMiddleware,
   optionalAuthMiddleware,
@@ -78,12 +79,13 @@ songsRouter.get("/featured", async (c) => {
   );
   const sortBy = (c.req.query("sortBy") || "playCount") as
     | "playCount"
+    | "downloads"
     | "createdAt"
     | "title";
   const sortOrder = (c.req.query("sortOrder") || "desc") as "asc" | "desc";
   const skip = (page - 1) * limit;
 
-  const allowedSortFields = ["playCount", "createdAt", "title"];
+  const allowedSortFields = ["playCount", "downloads", "createdAt", "title"];
   const orderField = allowedSortFields.includes(sortBy) ? sortBy : "playCount";
 
   const where = {
@@ -240,7 +242,7 @@ songsRouter.get("/", async (c) => {
   const sortOrder = c.req.query("sortOrder") === "asc" ? "asc" : "desc";
   const skip = (page - 1) * limit;
 
-  const allowedSortFields = ["createdAt", "playCount", "title", "year"];
+  const allowedSortFields = ["createdAt", "playCount", "downloads", "title", "year"];
   const orderField = allowedSortFields.includes(sortBy) ? sortBy : "createdAt";
 
   const where = { isActive: true, isDisabled: false };
@@ -269,6 +271,59 @@ songsRouter.get("/", async (c) => {
 });
 
 /**
+ * Helper to get or create the user's single download playlist.
+ * Deduplicates any accidental multiple isDownload playlists for the user.
+ */
+export async function getOrCreateDownloadPlaylist(userId: string) {
+  const downloadPlaylists = await prisma.playlist.findMany({
+    where: {
+      userId,
+      isDownload: true,
+    },
+    orderBy: { createdAt: "asc" },
+  });
+
+  if (downloadPlaylists.length === 0) {
+    return await prisma.playlist.create({
+      data: {
+        name: "لیست دانلود",
+        description: "آهنگ‌های دانلود شده برای پخش آفلاین",
+        isDownload: true,
+        isPrivate: true,
+        userId,
+        duration: 0,
+      },
+    });
+  }
+
+  const [canonical, ...duplicates] = downloadPlaylists;
+
+  if (duplicates.length > 0) {
+    const duplicateIds = duplicates.map((d) => d.id);
+    const duplicateSongs = await prisma.playlistSong.findMany({
+      where: { playlistId: { in: duplicateIds } },
+      select: { songId: true },
+    });
+
+    if (duplicateSongs.length > 0) {
+      await prisma.playlistSong.createMany({
+        data: duplicateSongs.map((s) => ({
+          playlistId: canonical.id,
+          songId: s.songId,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    await prisma.playlist.deleteMany({
+      where: { id: { in: duplicateIds } },
+    });
+  }
+
+  return canonical;
+}
+
+/**
  * POST /api/v1/songs/download
  * Adds song to the user's "لیست دانلود" playlist and increments download counter.
  */
@@ -295,27 +350,7 @@ songsRouter.post(
       );
     }
 
-    // Find or create download playlist
-    const DOWNLOAD_PLAYLIST_NAME = "لیست دانلود";
-    let playlist = await prisma.playlist.findFirst({
-      where: {
-        userId: user.id,
-        isDownload: true,
-      },
-    });
-
-    if (!playlist) {
-      playlist = await prisma.playlist.create({
-        data: {
-          name: DOWNLOAD_PLAYLIST_NAME,
-          description: "آهنگ‌های دانلود شده برای پخش آفلاین",
-          isDownload: true,
-          isPrivate: true,
-          userId: user.id,
-          duration: 0,
-        },
-      });
-    }
+    const playlist = await getOrCreateDownloadPlaylist(user.id);
 
     // Check if song is already in download playlist
     const existingItem = await prisma.playlistSong.findUnique({
@@ -448,6 +483,23 @@ songsRouter.get("/:id", async (c) => {
 songsRouter.post("/:id/play", optionalAuthMiddleware, async (c) => {
   const idOrSlug = c.req.param("id");
   const user = c.get("user");
+
+  const body = await c.req.json().catch(() => ({}));
+  const hash = typeof body?.hash === "string" ? body.hash : "";
+
+  const url = `/api/songs/${idOrSlug}/play`;
+  const { isValid, timestamp, userTimeInfo } = await unpackAndVerifyHash(
+    hash,
+    url
+  );
+
+  if (!isValid) {
+    console.warn(
+      `[API] Invalid or expired hash for song play request: ${idOrSlug}`,
+      { timestamp, userTimeInfo }
+    );
+    return c.json({ success: false, message: "درخواست نامعتبر است" }, 403);
+  }
 
   const song = await prisma.song.findFirst({
     where: {
