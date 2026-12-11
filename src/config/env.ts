@@ -14,4 +14,9 @@ export const env = {
   PM2_APP_NAME: process.env.PM2_APP_NAME || "deyback",
   HASH_SECRET:
     process.env.HASH_SECRET || "deybalal-dummy-hash-secret-change-me",
+  DB_PATH:
+    process.env.DB_PATH ??
+    (process.platform === "win32"
+      ? "G:/Projects/deybalal-server-prisma/data/fingerprints.db"
+      : "/home/fakeuser/dey/data/fingerprints.db"),
 };

@@ -3,11 +3,11 @@ import { execFile } from "child_process";
 import fs from "fs";
 import path from "path";
 import { promisify } from "util";
+import { env } from "../config/env.ts";
 
 const execFileAsync = promisify(execFile);
 
-export const DEFAULT_DB_PATH =
-  "G:/Projects/deybalal-server-prisma/data/fingerprints.db";
+export const DEFAULT_DB_PATH = env.DB_PATH;
 
 export interface IdentifiedSong {
   id: string;
@@ -64,7 +64,7 @@ export function getFingerprintsDb(customPath?: string): Database.Database {
   db.pragma("journal_mode = WAL");
   db.pragma("synchronous = NORMAL");
   db.pragma("mmap_size = 3000000000"); // 3GB memory-mapped I/O for instant page access
-  db.pragma("cache_size = -128000");  // 128MB cache size
+  db.pragma("cache_size = -128000"); // 128MB cache size
   db.pragma("temp_store = MEMORY");
   db.pragma("wal_autocheckpoint = 1000");
 
@@ -190,7 +190,9 @@ export async function identifyAudio(
 
   if (!sampleFingerprints || sampleFingerprints.length < 5) {
     console.log(
-      `[IDENTIFY-ENGINE] Too few fingerprints extracted (${sampleFingerprints?.length || 0}). Aborting search.`
+      `[IDENTIFY-ENGINE] Too few fingerprints extracted (${
+        sampleFingerprints?.length || 0
+      }). Aborting search.`
     );
     return {
       match: false,
@@ -261,7 +263,9 @@ export async function identifyAudio(
 
   if (informativeHashes.length === 0) {
     console.log(
-      `[IDENTIFY-ENGINE] No informative hashes matched database records. Total time: ${Date.now() - totalStartTime}ms`
+      `[IDENTIFY-ENGINE] No informative hashes matched database records. Total time: ${
+        Date.now() - totalStartTime
+      }ms`
     );
     return {
       match: false,
@@ -476,7 +480,9 @@ export async function identifyAudio(
 
   if (!best) {
     console.log(
-      `[IDENTIFY-ENGINE] No candidates satisfied criteria. Total time: ${Date.now() - totalStartTime}ms`
+      `[IDENTIFY-ENGINE] No candidates satisfied criteria. Total time: ${
+        Date.now() - totalStartTime
+      }ms`
     );
     return {
       match: false,
@@ -492,7 +498,9 @@ export async function identifyAudio(
   const totalElapsed = Date.now() - totalStartTime;
 
   console.log(
-    `[IDENTIFY-ENGINE] Identification completed in ${totalElapsed}ms: match=${isMatch}, title="${isMatch ? best.song.title : 'None'}", confidence=${best.confidence}%, peaks=${best.matchedPeaks}`
+    `[IDENTIFY-ENGINE] Identification completed in ${totalElapsed}ms: match=${isMatch}, title="${
+      isMatch ? best.song.title : "None"
+    }", confidence=${best.confidence}%, peaks=${best.matchedPeaks}`
   );
 
   return {
