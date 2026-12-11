@@ -30,3 +30,7 @@ lerna-debug.log*
 
 *.md
 !README.md
+
+# static public assets (copied on server)
+public/*
+!public/.gitkeep

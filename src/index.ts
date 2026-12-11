@@ -1,4 +1,5 @@
 import { serve } from "@hono/node-server";
+import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
@@ -39,8 +40,9 @@ app.use(
       "Authorization",
       "x-telegram-bot-secret",
       "X-Download-Host",
+      "Range",
     ],
-    exposeHeaders: ["Content-Length"],
+    exposeHeaders: ["Content-Length", "Content-Range", "Accept-Ranges"],
     maxAge: 86400,
   })
 );
@@ -118,6 +120,18 @@ app.route("/api/v1", v1);
 app.route("/identify", identifyRouter);
 // GitHub webhook auto-deploy endpoint
 app.route("/deploy", deployRouter);
+
+// Serve static files from public/ (e.g., /assets/mp3/*, /assets/cover/*, /images/*)
+app.use(
+  "/*",
+  serveStatic({
+    root: env.PUBLIC_DIR,
+    onFound: (_filePath, c) => {
+      c.header("Accept-Ranges", "bytes");
+      c.header("Cache-Control", "public, max-age=86400");
+    },
+  })
+);
 
 // Start server
 const server = serve(

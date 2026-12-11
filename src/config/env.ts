@@ -12,6 +12,7 @@ export const env = {
   RADIO_PASSWORD: process.env.RADIO_PASSWORD || "$%#Radio$@#DeyBal@l",
   GITHUB_WEBHOOK_SECRET: process.env.GITHUB_WEBHOOK_SECRET || "",
   PM2_APP_NAME: process.env.PM2_APP_NAME || "deyback",
+  PUBLIC_DIR: process.env.PUBLIC_DIR || "./public",
   HASH_SECRET:
     process.env.HASH_SECRET || "deybalal-dummy-hash-secret-change-me",
   DB_PATH:
