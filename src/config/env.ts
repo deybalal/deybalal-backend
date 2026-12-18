@@ -9,6 +9,7 @@ export const env = {
   DOWNLOAD_HOST: process.env.DOWNLOAD_HOST || "https://dl.deybalal.ir",
   TELEGRAM_BOT_USERNAME: process.env.TELEGRAM_BOT_USERNAME || "deybalalirbot",
   TELEGRAM_BOT_SECRET: process.env.TELEGRAM_BOT_SECRET || "",
+  LOCAL_BACKEND_LOGIN_HASH: process.env.LOCAL_BACKEND_LOGIN_HASH || "",
   RADIO_PASSWORD: process.env.RADIO_PASSWORD || "$%#Radio$@#DeyBal@l",
   GITHUB_WEBHOOK_SECRET: process.env.GITHUB_WEBHOOK_SECRET || "",
   PM2_APP_NAME: process.env.PM2_APP_NAME || "deyback",
