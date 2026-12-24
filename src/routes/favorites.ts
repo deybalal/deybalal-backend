@@ -76,7 +76,32 @@ favoritesRouter.get("/", authMiddleware, async (c) => {
     100,
     Math.max(1, parseInt(c.req.query("limit") || "20", 10))
   );
-  const sortOrder = (c.req.query("sortOrder") || "desc") as "asc" | "desc";
+  const sortByParam = c.req.query("sortBy");
+  const sortOrderParam = c.req.query("sortOrder");
+  const allowedSortFields = [
+    "addedAt",
+    "createdAt",
+    "playCount",
+    "downloads",
+    "title",
+    "year",
+  ];
+  const orderField =
+    sortByParam && allowedSortFields.includes(sortByParam)
+      ? sortByParam
+      : "addedAt";
+  const order: "asc" | "desc" =
+    sortOrderParam === "asc"
+      ? "asc"
+      : sortOrderParam === "desc"
+        ? "desc"
+        : orderField === "title"
+          ? "asc"
+          : "desc";
+  const orderBy =
+    orderField === "addedAt"
+      ? [{ addedAt: order }, { songId: "asc" as const }]
+      : [{ song: { [orderField]: order } }, { addedAt: "desc" as const }];
   const skip = (page - 1) * limit;
 
   const playlist = await getOrCreateFavoritesPlaylist(user.id);
@@ -95,7 +120,7 @@ favoritesRouter.get("/", authMiddleware, async (c) => {
       where,
       skip,
       take: limit,
-      orderBy: { addedAt: sortOrder === "asc" ? "asc" : "desc" },
+      orderBy,
       include: {
         song: {
           include: defaultSongInclude,
@@ -104,7 +129,15 @@ favoritesRouter.get("/", authMiddleware, async (c) => {
     }),
   ]);
 
-  const songs = items.map((item) => formatSong(item.song));
+  const songs = items
+    .map((item) => {
+      const formatted = formatSong(item.song);
+      if (!formatted) return null;
+      return item.addedAt
+        ? { ...formatted, addedAt: new Date(item.addedAt).getTime() }
+        : formatted;
+    })
+    .filter(Boolean);
 
   return c.json({
     success: true,

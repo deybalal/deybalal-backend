@@ -19,6 +19,39 @@ const defaultPlaylistInclude = {
 };
 
 /**
+ * Helper to build deterministic Prisma orderBy for playlist songs.
+ * Defaults to addedAt desc (newly added songs at the top).
+ */
+function getPlaylistSongOrderBy(sortByParam?: string, sortOrderParam?: string) {
+  const allowedSortFields = [
+    "addedAt",
+    "createdAt",
+    "playCount",
+    "downloads",
+    "title",
+    "year",
+  ];
+  const orderField =
+    sortByParam && allowedSortFields.includes(sortByParam)
+      ? sortByParam
+      : "addedAt";
+  const order: "asc" | "desc" =
+    sortOrderParam === "asc"
+      ? "asc"
+      : sortOrderParam === "desc"
+        ? "desc"
+        : orderField === "title"
+          ? "asc"
+          : "desc";
+
+  if (orderField === "addedAt") {
+    return [{ addedAt: order }, { songId: "asc" as const }];
+  }
+
+  return [{ song: { [orderField]: order } }, { addedAt: "desc" as const }];
+}
+
+/**
  * GET /api/v1/playlists
  * Returns authenticated user's created playlists.
  */
@@ -124,18 +157,28 @@ playlistsRouter.post(
 playlistsRouter.get("/:id", optionalAuthMiddleware, async (c) => {
   const id = c.req.param("id");
   const user = c.get("user");
+  const orderBy = getPlaylistSongOrderBy(
+    c.req.query("sortBy"),
+    c.req.query("sortOrder")
+  );
 
   const playlist = await prisma.playlist.findUnique({
     where: { id },
     include: {
       ...defaultPlaylistInclude,
       songs: {
+        where: {
+          song: {
+            isActive: true,
+            isDisabled: false,
+          },
+        },
         include: {
           song: {
             include: defaultSongInclude,
           },
         },
-        orderBy: { addedAt: "desc" },
+        orderBy,
       },
     },
   });
@@ -162,6 +205,10 @@ playlistsRouter.get("/:id", optionalAuthMiddleware, async (c) => {
 playlistsRouter.get("/:id/songs", optionalAuthMiddleware, async (c) => {
   const id = c.req.param("id");
   const user = c.get("user");
+  const orderBy = getPlaylistSongOrderBy(
+    c.req.query("sortBy"),
+    c.req.query("sortOrder")
+  );
 
   const playlist = await prisma.playlist.findUnique({
     where: { id },
@@ -184,7 +231,7 @@ playlistsRouter.get("/:id/songs", optionalAuthMiddleware, async (c) => {
         isDisabled: false,
       },
     },
-    orderBy: { addedAt: "desc" },
+    orderBy,
     include: {
       song: {
         include: defaultSongInclude,
@@ -192,7 +239,15 @@ playlistsRouter.get("/:id/songs", optionalAuthMiddleware, async (c) => {
     },
   });
 
-  const songs = items.map((item) => formatSong(item.song));
+  const songs = items
+    .map((item) => {
+      const formatted = formatSong(item.song);
+      if (!formatted) return null;
+      return item.addedAt
+        ? { ...formatted, addedAt: new Date(item.addedAt).getTime() }
+        : formatted;
+    })
+    .filter(Boolean);
 
   return c.json({
     success: true,

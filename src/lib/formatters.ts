@@ -146,9 +146,18 @@ export function formatPlaylist(playlist: any) {
       playlist._count?.songs ??
       (Array.isArray(playlist.songs) ? playlist.songs.length : 0),
     songs: Array.isArray(playlist.songs)
-      ? playlist.songs.map((ps: any) =>
-          ps.song ? formatSong(ps.song) : formatSong(ps)
-        )
+      ? playlist.songs
+          .map((ps: any) => {
+            if (ps.song) {
+              const formatted = formatSong(ps.song);
+              if (!formatted) return null;
+              return ps.addedAt
+                ? { ...formatted, addedAt: new Date(ps.addedAt).getTime() }
+                : formatted;
+            }
+            return formatSong(ps);
+          })
+          .filter(Boolean)
       : undefined,
     createdAt: playlist.createdAt ? new Date(playlist.createdAt).getTime() : 0,
     updatedAt: playlist.updatedAt ? new Date(playlist.updatedAt).getTime() : 0,
