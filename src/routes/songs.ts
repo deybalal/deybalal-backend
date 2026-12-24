@@ -438,6 +438,202 @@ songsRouter.post(
   }
 );
 
+function sanitizeFileSegment(value: string, maxLength = 80): string {
+  return value
+    .replace(/[\\/:*?"<>|\r\n\s]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, maxLength)
+    .replace(/-+$/g, "");
+}
+
+function parseDownloadFileName(fileName: string): {
+  rawFileName: string;
+  baseName: string;
+  quality: 64 | 128 | 320;
+} {
+  const trimmed = fileName.trim();
+  const withoutExt = trimmed.replace(/\.[^.]+$/, "");
+  const qualityMatch = withoutExt.match(/[-_](64|128|320)$/);
+  const quality: 64 | 128 | 320 =
+    qualityMatch?.[1] === "320"
+      ? 320
+      : qualityMatch?.[1] === "64"
+      ? 64
+      : 128;
+  const baseName = qualityMatch
+    ? withoutExt.slice(0, -qualityMatch[0].length)
+    : withoutExt;
+  return { rawFileName: trimmed, baseName, quality };
+}
+
+function matchesSongByFileName(
+  song: {
+    id: string;
+    slug: string;
+    title: string;
+    titleEn: string;
+    artist: string;
+    artistEn: string;
+    filename: string | null;
+  },
+  rawFileName: string,
+  baseName: string
+): boolean {
+  const lowerRaw = rawFileName.toLowerCase();
+  const lowerBase = baseName.toLowerCase();
+
+  if (song.filename && song.filename.toLowerCase() === lowerRaw) {
+    return true;
+  }
+  if (song.slug && song.slug.toLowerCase() === lowerBase) {
+    return true;
+  }
+  if (song.id && song.id.toLowerCase() === lowerBase) {
+    return true;
+  }
+
+  const artistSeg = sanitizeFileSegment(song.artistEn || song.artist || "", 60);
+  const titleSeg = sanitizeFileSegment(song.titleEn || song.title || "", 80);
+
+  if (artistSeg && titleSeg) {
+    if (`${artistSeg}-${titleSeg}`.toLowerCase() === lowerBase) return true;
+  }
+  if (titleSeg && titleSeg.toLowerCase() === lowerBase) {
+    return true;
+  }
+
+  const faArtistSeg = sanitizeFileSegment(song.artist || "", 60);
+  const faTitleSeg = sanitizeFileSegment(song.title || "", 80);
+  if (faArtistSeg && faTitleSeg) {
+    if (`${faArtistSeg}-${faTitleSeg}`.toLowerCase() === lowerBase) return true;
+  }
+
+  return false;
+}
+
+async function findSongByFileName(fileName: string) {
+  const { rawFileName, baseName, quality } = parseDownloadFileName(fileName);
+  if (!baseName) return null;
+
+  const tokens = baseName.split(/[-_]+/).filter((t) => t.length > 0);
+  const orConditions: any[] = [
+    { filename: { equals: rawFileName, mode: "insensitive" } },
+    { slug: { equals: baseName, mode: "insensitive" } },
+    { id: baseName },
+  ];
+
+  if (tokens.length >= 2) {
+    const first = tokens[0];
+    const last = tokens[tokens.length - 1];
+    orConditions.push(
+      {
+        AND: [
+          { artistEn: { contains: first, mode: "insensitive" } },
+          { titleEn: { contains: last, mode: "insensitive" } },
+        ],
+      },
+      {
+        AND: [
+          { artist: { contains: first, mode: "insensitive" } },
+          { title: { contains: last, mode: "insensitive" } },
+        ],
+      }
+    );
+  } else if (tokens.length === 1 && tokens[0].length >= 2) {
+    orConditions.push(
+      { titleEn: { contains: tokens[0], mode: "insensitive" } },
+      { title: { contains: tokens[0], mode: "insensitive" } }
+    );
+  }
+
+  const candidates = await prisma.song.findMany({
+    where: {
+      isActive: true,
+      isDisabled: false,
+      OR: orConditions,
+    },
+    take: 25,
+    include: defaultSongInclude,
+  });
+
+  const matched = candidates.find((s) =>
+    matchesSongByFileName(s, rawFileName, baseName)
+  );
+  if (!matched) return null;
+
+  return {
+    fileName: rawFileName,
+    quality,
+    song: formatSong(matched),
+  };
+}
+
+/**
+ * GET /api/v1/songs/by-filename?fileName=...
+ * Resolve song metadata from a downloaded filename (e.g. Vandaar-Sho-Sal-320.mp3).
+ */
+songsRouter.get("/by-filename", async (c) => {
+  const fileName = (
+    c.req.query("fileName") ||
+    c.req.query("filename") ||
+    ""
+  ).trim();
+
+  if (!fileName) {
+    return c.json(
+      { success: false, message: "نام فایل الزامی است." },
+      400
+    );
+  }
+
+  const result = await findSongByFileName(fileName);
+  if (!result) {
+    return c.json(
+      { success: false, message: "آهنگ متناظر با این نام فایل یافت نشد." },
+      404
+    );
+  }
+
+  return c.json({
+    success: true,
+    data: result,
+  });
+});
+
+/**
+ * POST /api/v1/songs/by-filenames
+ * Batch-resolve song metadata for multiple downloaded filenames.
+ */
+const byFilenamesSchema = z.object({
+  fileNames: z.array(z.string().min(1)).max(200),
+});
+
+songsRouter.post(
+  "/by-filenames",
+  zValidator("json", byFilenamesSchema),
+  async (c) => {
+    const { fileNames } = c.req.valid("json");
+    const resolved = await Promise.all(
+      fileNames.map(async (fileName) => {
+        const match = await findSongByFileName(fileName);
+        if (match) return match;
+        const parsed = parseDownloadFileName(fileName);
+        return {
+          fileName: parsed.rawFileName,
+          quality: parsed.quality,
+          song: null,
+        };
+      })
+    );
+
+    return c.json({
+      success: true,
+      data: resolved,
+    });
+  }
+);
+
 /**
  * GET /api/v1/songs/:id
  * Detailed song information with similar songs.
