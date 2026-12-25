@@ -129,6 +129,66 @@ radioRouter.get("/state", async (c) => {
 });
 
 /**
+ * GET /api/v1/radio/playlist/today
+ * Returns today's full radio playlist with all tracks and their offsets for offline/local caching.
+ */
+radioRouter.get("/playlist/today", async (c) => {
+  try {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const playlist = await prisma.radioPlaylist.findFirst({
+      where: {
+        date: {
+          gte: today,
+          lt: new Date(today.getTime() + 24 * 60 * 60 * 1000),
+        },
+      },
+      include: {
+        tracks: {
+          orderBy: { order: "asc" },
+          include: {
+            song: {
+              include: defaultSongInclude,
+            },
+          },
+        },
+      },
+    });
+
+    if (!playlist) {
+      return c.json({ success: false, message: "پلی لیست پیدا نشد" }, 404);
+    }
+
+    return c.json({
+      success: true,
+      data: {
+        id: playlist.id,
+        date: playlist.date.toISOString(),
+        startTime: playlist.startTime.toISOString(),
+        totalDuration: playlist.totalDuration,
+        serverTime: Date.now(),
+        tracks: playlist.tracks.map((t) => ({
+          id: t.id,
+          playlistId: t.playlistId,
+          songId: t.songId,
+          order: t.order,
+          duration: t.duration,
+          startOffset: t.startOffset,
+          song: {
+            ...formatSong(t.song),
+            albumName: t.song.albumName,
+          },
+        })),
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching today's full radio playlist:", error);
+    return c.json({ success: false, message: "خطای سرور" }, 500);
+  }
+});
+
+/**
  * GET /api/v1/radio/history/today
  * Returns today's radio playlist with tracks played up to the current elapsed time
  * Supports optional pagination (?page=1&limit=20&search=...) for fast mobile loading.
